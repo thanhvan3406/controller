@@ -1,0 +1,11 @@
+.pio/
+.vscode/.browse.VC.db*
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/settings.json
+build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
