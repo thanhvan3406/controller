@@ -1,26 +1,37 @@
 #include <Arduino.h>
 #include <SPI.h>
-#include <Wire.h>
 #include <RF24.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
+#include <Arduino_GFX_Library.h>
 
-#define SCREEN_WIDTH 128
-#define SCREEN_HEIGHT 64
-#define OLED_ADDR 0x3C
+// Dinh nghia mau RGB565 chuan cho Arduino_GFX
+#define C_BLACK     0x0000
+#define C_NAVY      0x000F
+#define C_RED       0xF800
+#define C_GREEN     0x07E0
+#define C_CYAN      0x07FF
+#define C_YELLOW    0xFFE0
+#define C_WHITE     0xFFFF
+#define C_LIGHTGREY 0xC618
+#define C_DARKGREY  0x7BEF
 
-// Doi chan CE/CSN theo cach dau thuc te cua ban
-#define NRF_CE_PIN  PA4
-#define NRF_CSN_PIN PB10
+// TFT 2.2" (ILI9341) tren SPI1 (PA5=SCK, PA6=MISO, PA7=MOSI)
+#define TFT_CS   PA4
+#define TFT_DC   PB0
+#define TFT_RST  PB1
 
-// Chan 2 joystick
-#define JOY1_X_PIN PA0
-#define JOY1_Y_PIN PA1
-#define JOY1_SW_PIN PB0
+// NRF24L01 tren SPI2 (PB13=SCK, PB14=MISO, PB15=MOSI)
+#define NRF_CE_PIN   PA8
+#define NRF_CSN_PIN  PB12
 
-#define JOY2_X_PIN PA2
-#define JOY2_Y_PIN PA3
-#define JOY2_SW_PIN PB1
+// Joystick 1 (Chinh)
+#define JOY1_X_PIN   PA0
+#define JOY1_Y_PIN   PA1
+#define JOY1_SW_PIN  PB5
+
+// Joystick 2 (Phu)
+#define JOY2_X_PIN   PA2
+#define JOY2_Y_PIN   PA3
+#define JOY2_SW_PIN  PB6
 
 struct __attribute__((packed)) TxCommand_t {
   uint16_t joy1_x;
@@ -37,17 +48,22 @@ struct __attribute__((packed)) RxTelemetry_t {
   uint8_t  status;
 };
 
+// Bus SPI1 cho man hinh TFT: (dc, cs, spi)
+Arduino_DataBus *bus = new Arduino_HWSPI(TFT_DC, TFT_CS, &SPI);
+Arduino_GFX *gfx = new Arduino_ILI9341(bus, GFX_NOT_DEFINED, 1 /* rotation ngang 320x240 */);
+
+// SPI2 cho NRF24L01
+SPIClass spi2(PB15, PB14, PB13);
 RF24 radio(NRF_CE_PIN, NRF_CSN_PIN);
-Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
 const uint8_t rfAddress[6] = "CAR01";
 
-TxCommand_t txCmd;
+TxCommand_t txCmd = {2048, 2048, 2048, 2048, 0};
 RxTelemetry_t rxTelem = {0, 0, 0, 0};
 
 bool rfConnected = false;
 uint32_t lastTxMs = 0;
-uint32_t lastOledMs = 0;
+uint32_t lastTftMs = 0;
 uint32_t lastOkMs = 0;
 
 uint8_t readButtons() {
@@ -57,45 +73,95 @@ uint8_t readButtons() {
   return b;
 }
 
-void drawOled() {
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
+void resetTftHard() {
+  pinMode(TFT_RST, OUTPUT);
+  digitalWrite(TFT_RST, HIGH);
+  delay(20);
+  digitalWrite(TFT_RST, LOW);
+  delay(50);
+  digitalWrite(TFT_RST, HIGH);
+  delay(120);
+}
 
-  // Dong 1: Trang thai RF va % Pin xe
-  display.setCursor(0, 0);
-  display.print(rfConnected ? "RF:OK" : "RF:LOST");
-  display.setCursor(72, 0);
-  display.print("BAT:");
-  display.print(rxTelem.battery_pct);
-  display.print("%");
+void drawStaticUi() {
+  gfx->fillScreen(C_BLACK);
+  gfx->fillRect(0, 0, 320, 36, C_NAVY);
+  gfx->drawFastHLine(0, 36, 320, C_WHITE);
+  gfx->drawFastHLine(0, 175, 320, C_DARKGREY);
 
-  display.drawFastHLine(0, 12, SCREEN_WIDTH, SSD1306_WHITE);
+  gfx->setTextSize(2);
+  gfx->setTextColor(C_CYAN, C_NAVY);
+  gfx->setCursor(12, 10);
+  gfx->print("STM32 TX");
 
-  // Dong 2 & 3: Toc do va thoi gian chay
-  display.setCursor(0, 20);
-  display.print("SPD: ");
-  display.print(rxTelem.speed_pct);
-  display.print("%");
+  gfx->setTextColor(C_WHITE, C_BLACK);
+  gfx->setTextSize(3);
+  gfx->setCursor(16, 55);
+  gfx->print("SPEED:");
 
+  gfx->setCursor(16, 115);
+  gfx->print("TIME :");
+}
+
+void updateDynamicUi() {
+  // Trang thai RF goc tren phai
+  gfx->setTextSize(2);
+  gfx->setCursor(135, 10);
+  if (rfConnected) {
+    gfx->setTextColor(C_GREEN, C_NAVY);
+    gfx->print("RF:OK ");
+  } else {
+    gfx->setTextColor(C_RED, C_NAVY);
+    gfx->print("RF:LOST");
+  }
+
+  // % Pin xe
+  gfx->setCursor(235, 10);
+  gfx->setTextColor(C_YELLOW, C_NAVY);
+  gfx->print("B:");
+  if (rxTelem.battery_pct < 100) gfx->print(' ');
+  if (rxTelem.battery_pct < 10)  gfx->print(' ');
+  gfx->print(rxTelem.battery_pct);
+  gfx->print("%");
+
+  // Toc do
+  gfx->setTextSize(3);
+  gfx->setCursor(145, 55);
+  gfx->setTextColor(C_CYAN, C_BLACK);
+  if (rxTelem.speed_pct < 100) gfx->print(' ');
+  if (rxTelem.speed_pct < 10)  gfx->print(' ');
+  gfx->print(rxTelem.speed_pct);
+  gfx->print("% ");
+
+  // Thoi gian hoat dong (MM:SS)
   uint16_t mins = rxTelem.uptime_sec / 60;
   uint16_t secs = rxTelem.uptime_sec % 60;
-  display.setCursor(0, 34);
-  display.print("TIME: ");
-  if (mins < 10) display.print('0');
-  display.print(mins);
-  display.print(':');
-  if (secs < 10) display.print('0');
-  display.print(secs);
+  gfx->setCursor(145, 115);
+  gfx->setTextColor(C_WHITE, C_BLACK);
+  if (mins < 10) gfx->print('0');
+  gfx->print(mins);
+  gfx->print(':');
+  if (secs < 10) gfx->print('0');
+  gfx->print(secs);
 
-  // Dong 4: Gia tri joystick chinh
-  display.setCursor(0, 52);
-  display.print("J1 X:");
-  display.print(txCmd.joy1_x);
-  display.print(" Y:");
-  display.print(txCmd.joy1_y);
+  // Thong tin 2 joystick o vung duoi
+  gfx->setTextSize(2);
+  gfx->setTextColor(C_LIGHTGREY, C_BLACK);
+  gfx->setCursor(16, 188);
+  gfx->print("J1 X:");
+  gfx->print(txCmd.joy1_x);
+  gfx->print(" Y:");
+  gfx->print(txCmd.joy1_y);
+  gfx->print("   ");
 
-  display.display();
+  gfx->setCursor(16, 212);
+  gfx->print("J2 X:");
+  gfx->print(txCmd.joy2_x);
+  gfx->print(" Y:");
+  gfx->print(txCmd.joy2_y);
+  gfx->print(" BTN:");
+  gfx->print(txCmd.buttons);
+  gfx->print(" ");
 }
 
 void setup() {
@@ -104,43 +170,33 @@ void setup() {
   pinMode(JOY1_SW_PIN, INPUT_PULLUP);
   pinMode(JOY2_SW_PIN, INPUT_PULLUP);
 
-  Wire.setSDA(PB7);
-  Wire.setSCL(PB6);
-  Wire.begin();
-
-  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
-    Serial.println("OLED init failed");
-  } else {
-    display.clearDisplay();
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-    display.setCursor(0, 0);
-    display.println("TX Booting...");
-    display.display();
-  }
-
+  // Khoi tao man hinh TFT tren SPI1
   SPI.setMOSI(PA7);
   SPI.setMISO(PA6);
   SPI.setSCLK(PA5);
+  resetTftHard();
+  gfx->begin();
+  drawStaticUi();
+  updateDynamicUi();
 
-  if (radio.begin()) {
-    radio.setPALevel(RF24_PA_LOW);   // Tang len RF24_PA_HIGH neu dung module co PA/LNA va nguon 3.3V du khoe
+  // Khoi tao NRF24L01 tren SPI2
+  if (radio.begin(&spi2)) {
+    radio.setPALevel(RF24_PA_LOW);
     radio.setDataRate(RF24_1MBPS);
     radio.setChannel(76);
     radio.enableAckPayload();
     radio.setRetries(5, 10);
     radio.openWritingPipe(rfAddress);
     radio.stopListening();
-    Serial.println("NRF24L01 TX ready");
+    Serial.println("NRF24L01 TX ready on SPI2");
   } else {
-    Serial.println("NRF24L01 init failed");
+    Serial.println("NRF24L01 init failed on SPI2");
   }
 }
 
 void loop() {
   uint32_t now = millis();
 
-  // Gui goi lenh moi 30ms (~33Hz)
   if (now - lastTxMs >= 30) {
     lastTxMs = now;
 
@@ -162,9 +218,8 @@ void loop() {
     }
   }
 
-  // Cap nhat OLED moi 150ms
-  if (now - lastOledMs >= 150) {
-    lastOledMs = now;
-    drawOled();
+  if (now - lastTftMs >= 150) {
+    lastTftMs = now;
+    updateDynamicUi();
   }
 }
