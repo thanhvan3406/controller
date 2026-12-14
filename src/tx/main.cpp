@@ -2,8 +2,8 @@
 #include <SPI.h>
 #include <RF24.h>
 #include <Arduino_GFX_Library.h>
+#include <stdio.h>
 
-// Dinh nghia mau RGB565 chuan cho Arduino_GFX
 #define C_BLACK     0x0000
 #define C_NAVY      0x000F
 #define C_RED       0xF800
@@ -14,21 +14,17 @@
 #define C_LIGHTGREY 0xC618
 #define C_DARKGREY  0x7BEF
 
-// TFT 2.2" (ILI9341) tren SPI1 (PA5=SCK, PA6=MISO, PA7=MOSI)
-#define TFT_CS   PA4
-#define TFT_DC   PB0
-#define TFT_RST  PB1
+#define TFT_CS       PA4
+#define TFT_DC       PB0
+#define TFT_RST      PB1
 
-// NRF24L01 tren SPI2 (PB13=SCK, PB14=MISO, PB15=MOSI)
 #define NRF_CE_PIN   PA8
 #define NRF_CSN_PIN  PB12
 
-// Joystick 1 (Chinh)
 #define JOY1_X_PIN   PA0
 #define JOY1_Y_PIN   PA1
 #define JOY1_SW_PIN  PB5
 
-// Joystick 2 (Phu)
 #define JOY2_X_PIN   PA2
 #define JOY2_Y_PIN   PA3
 #define JOY2_SW_PIN  PB6
@@ -48,15 +44,14 @@ struct __attribute__((packed)) RxTelemetry_t {
   uint8_t  status;
 };
 
-// Bus SPI1 cho man hinh TFT: (dc, cs, spi)
 Arduino_DataBus *bus = new Arduino_HWSPI(TFT_DC, TFT_CS, &SPI);
-Arduino_GFX *gfx = new Arduino_ILI9341(bus, GFX_NOT_DEFINED, 1 /* rotation ngang 320x240 */);
+Arduino_GFX *gfx = new Arduino_ILI9341(bus, GFX_NOT_DEFINED, 1);
 
-// SPI2 cho NRF24L01
 SPIClass spi2(PB15, PB14, PB13);
 RF24 radio(NRF_CE_PIN, NRF_CSN_PIN);
 
 const uint8_t rfAddress[6] = "CAR01";
+const uint8_t speedTable[3] = {50, 75, 100};
 
 TxCommand_t txCmd = {2048, 2048, 2048, 2048, 0};
 RxTelemetry_t rxTelem = {0, 0, 0, 0};
@@ -87,90 +82,94 @@ void drawStaticUi() {
   gfx->fillScreen(C_BLACK);
   gfx->fillRect(0, 0, 320, 36, C_NAVY);
   gfx->drawFastHLine(0, 36, 320, C_WHITE);
-  gfx->drawFastHLine(0, 175, 320, C_DARKGREY);
+  gfx->drawFastHLine(0, 168, 320, C_DARKGREY);
 
   gfx->setTextSize(2);
   gfx->setTextColor(C_CYAN, C_NAVY);
-  gfx->setCursor(12, 10);
+  gfx->setCursor(8, 10);
   gfx->print("STM32 TX");
 
   gfx->setTextColor(C_WHITE, C_BLACK);
   gfx->setTextSize(3);
-  gfx->setCursor(16, 55);
+  gfx->setCursor(16, 48);
   gfx->print("SPEED:");
 
-  gfx->setCursor(16, 115);
+  gfx->setCursor(16, 92);
   gfx->print("TIME :");
+
+  gfx->setTextSize(2);
+  gfx->setCursor(16, 138);
+  gfx->print("MPU:");
+
+  gfx->setCursor(156, 138);
+  gfx->print("LIM:");
 }
 
 void updateDynamicUi() {
-  // Trang thai RF goc tren phai
+  char buf[32];
+
   gfx->setTextSize(2);
-  gfx->setCursor(135, 10);
+  gfx->setCursor(118, 10);
   if (rfConnected) {
     gfx->setTextColor(C_GREEN, C_NAVY);
-    gfx->print("RF:OK ");
+    gfx->print("RF:OK  ");
   } else {
     gfx->setTextColor(C_RED, C_NAVY);
     gfx->print("RF:LOST");
   }
 
-  // % Pin xe
-  gfx->setCursor(235, 10);
+  gfx->setCursor(224, 10);
   gfx->setTextColor(C_YELLOW, C_NAVY);
-  gfx->print("B:");
-  if (rxTelem.battery_pct < 100) gfx->print(' ');
-  if (rxTelem.battery_pct < 10)  gfx->print(' ');
-  gfx->print(rxTelem.battery_pct);
-  gfx->print("%");
+  snprintf(buf, sizeof(buf), "B:%3u%%", (unsigned int)rxTelem.battery_pct);
+  gfx->print(buf);
 
-  // Toc do
   gfx->setTextSize(3);
-  gfx->setCursor(145, 55);
+  gfx->setCursor(145, 48);
   gfx->setTextColor(C_CYAN, C_BLACK);
-  if (rxTelem.speed_pct < 100) gfx->print(' ');
-  if (rxTelem.speed_pct < 10)  gfx->print(' ');
-  gfx->print(rxTelem.speed_pct);
-  gfx->print("% ");
+  snprintf(buf, sizeof(buf), "%3u%%", (unsigned int)rxTelem.speed_pct);
+  gfx->print(buf);
 
-  // Thoi gian hoat dong (MM:SS)
   uint16_t mins = rxTelem.uptime_sec / 60;
   uint16_t secs = rxTelem.uptime_sec % 60;
-  gfx->setCursor(145, 115);
+  gfx->setCursor(145, 92);
   gfx->setTextColor(C_WHITE, C_BLACK);
-  if (mins < 10) gfx->print('0');
-  gfx->print(mins);
-  gfx->print(':');
-  if (secs < 10) gfx->print('0');
-  gfx->print(secs);
+  snprintf(buf, sizeof(buf), "%02u:%02u", (unsigned int)mins, (unsigned int)secs);
+  gfx->print(buf);
 
-  // Thong tin 2 joystick o vung duoi
+  bool mpuOn = (rxTelem.status & 0x02) != 0;
+  uint8_t spdIdx = (rxTelem.status >> 2) & 0x03;
+  uint8_t limPct = (spdIdx < 3) ? speedTable[spdIdx] : 100;
+
   gfx->setTextSize(2);
-  gfx->setTextColor(C_LIGHTGREY, C_BLACK);
-  gfx->setCursor(16, 188);
-  gfx->print("J1 X:");
-  gfx->print(txCmd.joy1_x);
-  gfx->print(" Y:");
-  gfx->print(txCmd.joy1_y);
-  gfx->print("   ");
+  gfx->setCursor(70, 138);
+  gfx->setTextColor(mpuOn ? C_GREEN : C_RED, C_BLACK);
+  gfx->print(mpuOn ? "ON " : "OFF");
 
-  gfx->setCursor(16, 212);
-  gfx->print("J2 X:");
-  gfx->print(txCmd.joy2_x);
-  gfx->print(" Y:");
-  gfx->print(txCmd.joy2_y);
-  gfx->print(" BTN:");
-  gfx->print(txCmd.buttons);
-  gfx->print(" ");
+  gfx->setCursor(210, 138);
+  gfx->setTextColor(C_YELLOW, C_BLACK);
+  snprintf(buf, sizeof(buf), "%3u%%", (unsigned int)limPct);
+  gfx->print(buf);
+
+  gfx->setTextColor(C_LIGHTGREY, C_BLACK);
+  gfx->setCursor(16, 182);
+  snprintf(buf, sizeof(buf), "J1 X:%4u Y:%4u",
+           (unsigned int)txCmd.joy1_x, (unsigned int)txCmd.joy1_y);
+  gfx->print(buf);
+
+  gfx->setCursor(16, 208);
+  snprintf(buf, sizeof(buf), "J2 X:%4u Y:%4u B:%u",
+           (unsigned int)txCmd.joy2_x, (unsigned int)txCmd.joy2_y,
+           (unsigned int)txCmd.buttons);
+  gfx->print(buf);
 }
 
 void setup() {
   Serial.begin(115200);
+  analogReadResolution(12);
 
   pinMode(JOY1_SW_PIN, INPUT_PULLUP);
   pinMode(JOY2_SW_PIN, INPUT_PULLUP);
 
-  // Khoi tao man hinh TFT tren SPI1
   SPI.setMOSI(PA7);
   SPI.setMISO(PA6);
   SPI.setSCLK(PA5);
@@ -179,7 +178,6 @@ void setup() {
   drawStaticUi();
   updateDynamicUi();
 
-  // Khoi tao NRF24L01 tren SPI2
   if (radio.begin(&spi2)) {
     radio.setPALevel(RF24_PA_LOW);
     radio.setDataRate(RF24_1MBPS);
@@ -200,10 +198,10 @@ void loop() {
   if (now - lastTxMs >= 30) {
     lastTxMs = now;
 
-    txCmd.joy1_x = analogRead(JOY1_X_PIN);
-    txCmd.joy1_y = analogRead(JOY1_Y_PIN);
-    txCmd.joy2_x = analogRead(JOY2_X_PIN);
-    txCmd.joy2_y = analogRead(JOY2_Y_PIN);
+    txCmd.joy1_x  = analogRead(JOY1_X_PIN);
+    txCmd.joy1_y  = analogRead(JOY1_Y_PIN);
+    txCmd.joy2_x  = analogRead(JOY2_X_PIN);
+    txCmd.joy2_y  = analogRead(JOY2_Y_PIN);
     txCmd.buttons = readButtons();
 
     bool ok = radio.write(&txCmd, sizeof(txCmd));
@@ -215,6 +213,7 @@ void loop() {
       }
     } else if (now - lastOkMs > 300) {
       rfConnected = false;
+      rxTelem.speed_pct = 0;
     }
   }
 
