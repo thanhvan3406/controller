@@ -2,20 +2,13 @@
 #include <SPI.h>
 #include <Wire.h>
 #include <RF24.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
 
 // ======================== CAU HINH CHAN CAM ========================
 // NRF24L01 (SPI1: PA5=SCK, PA6=MISO, PA7=MOSI)
 #define NRF_CE_PIN   PA4
 #define NRF_CSN_PIN  PB10
 
-// Man hinh TFT 2.2 SPI ILI9341 (dung chung SCK=PA5, MOSI=PA7; doi chan neu can)
-#define TFT_CS_PIN   PB11
-#define TFT_DC_PIN   PA8
-#define TFT_RST_PIN  PB3
-
-// MPU6050 (I2C1 mac dinh tren STM32)
+// MPU6050 (I2C1: PB6=SCL, PB7=SDA)
 #define MPU_SCL_PIN  PB6
 #define MPU_SDA_PIN  PB7
 
@@ -45,8 +38,8 @@ constexpr uint32_t FAILSAFE_TIMEOUT_MS = 350;
 // Chu ky vong lap dieu khien MPU6050 + PID (10 ms = 100 Hz)
 constexpr uint32_t CONTROL_DT_MS = 10;
 
-// Chu ky cap nhat man hinh TFT (150 ms de khong anh huong toi vong PID)
-constexpr uint32_t TFT_UPDATE_MS = 150;
+// Chu ky in log debug qua Serial (200 ms)
+constexpr uint32_t LOG_INTERVAL_MS = 200;
 
 // Dia chi I2C va thanh ghi MPU6050 (AD0 noi GND -> 0x68)
 constexpr uint8_t MPU_ADDR          = 0x68;
@@ -67,7 +60,7 @@ constexpr float MAX_PID_CORRECTION = 80.0f;
 
 constexpr float MAX_TURN_RATE_DPS = 180.0f;
 constexpr float K_TURN_RATE       = 0.35f;
-constexpr float GYRO_LPF_ALPHA = 0.35f;
+constexpr float GYRO_LPF_ALPHA    = 0.35f;
 
 // ======================== GOI TIN RF (GIU NGUYEN VOI TX) ===========
 struct __attribute__((packed)) TxCommand_t {
@@ -89,23 +82,21 @@ struct __attribute__((packed)) RxTelemetry_t {
 RF24 radio(NRF_CE_PIN, NRF_CSN_PIN);
 const uint8_t rfAddress[6] = "CAR01";
 
-Adafruit_ILI9341 tft = Adafruit_ILI9341(TFT_CS_PIN, TFT_DC_PIN, TFT_RST_PIN);
-
 TxCommand_t rxCmd = {ADC_CENTER, ADC_CENTER, ADC_CENTER, ADC_CENTER, 0};
-RxTelemetry_t txTelem = {100, 0, 0, 0};
+RxTelemetry_t txTelem = {85, 0, 0, 0};
 
 uint32_t lastRxMs = 0;
 uint32_t lastTelemUpdateMs = 0;
 uint32_t lastControlMs = 0;
-uint32_t lastTftMs = 0;
+uint32_t lastLogMs = 0;
 uint8_t currentSpeedPct = 0;
 bool rfOk = false;
 
-float gyroZBias     = 0.0f;
-float gyroZDpsFilt  = 0.0f;
-float yawDeg        = 0.0f;
-float targetYawDeg  = 0.0f;
-float yawIntegral   = 0.0f;
+float gyroZBias    = 0.0f;
+float gyroZDpsFilt = 0.0f;
+float yawDeg       = 0.0f;
+float targetYawDeg = 0.0f;
+float yawIntegral  = 0.0f;
 
 bool mpuAssistEnabled = true;
 bool prevJoy1Btn      = false;
@@ -292,112 +283,37 @@ void updateAckPayload() {
   uint32_t now = millis();
   if (now - lastTelemUpdateMs >= 200) {
     lastTelemUpdateMs = now;
-    txTelem.uptime_sec = (uint16_t)(now / 1000);
-    txTelem.speed_pct = currentSpeedPct;
+    txTelem.uptime_sec  = (uint16_t)(now / 1000);
+    txTelem.speed_pct   = currentSpeedPct;
     txTelem.battery_pct = 85;
-    txTelem.status = (uint8_t)(0x01 | (mpuAssistEnabled ? 0x02 : 0x00));
+    txTelem.status      = (uint8_t)(0x01 | (mpuAssistEnabled ? 0x02 : 0x00));
   }
   if (rfOk) {
     radio.writeAckPayload(1, &txTelem, sizeof(txTelem));
   }
 }
 
-// ======================== HIEN THI MAN TFT 2.2 ILI9341 ===========
-void tftInitUi() {
-  pinMode(NRF_CSN_PIN, OUTPUT);
-  digitalWrite(NRF_CSN_PIN, HIGH);
-  pinMode(TFT_CS_PIN, OUTPUT);
-  digitalWrite(TFT_CS_PIN, HIGH);
-
-  tft.begin();
-  tft.setRotation(1);  // Man ngang 320x240
-  tft.fillScreen(ILI9341_BLACK);
-
-  tft.fillRect(0, 0, 320, 32, ILI9341_NAVY);
-  tft.setCursor(12, 9);
-  tft.setTextColor(ILI9341_WHITE);
-  tft.setTextSize(2);
-  tft.print("STM32 RX MONITOR");
-
-  tft.drawFastHLine(0, 125, 320, ILI9341_DARKGREY);
-  tft.setTextSize(2);
-  tft.setTextColor(ILI9341_CYAN);
-  tft.setCursor(12, 46);
-  tft.print("RF Link:");
-
-  tft.setCursor(12, 74);
-  tft.print("MPU PID:");
-
-  tft.setCursor(12, 102);
-  tft.print("Speed  :");
-
-  tft.setCursor(12, 140);
-  tft.print("Yaw    :");
-
-  tft.setCursor(12, 168);
-  tft.print("Gyro Z :");
-
-  tft.setCursor(12, 196);
-  tft.print("Joy1 XY:");
-}
-
-template <typename T>
-void printValueBox(int x, int y, int w, int h, uint16_t fgColor, const T &val, int decimals = 1) {
-  tft.fillRect(x, y, w, h, ILI9341_BLACK);
-  tft.setCursor(x, y);
-  tft.setTextColor(fgColor);
-  tft.setTextSize(2);
-  tft.print(val, decimals);
-}
-
-void printTextBox(int x, int y, int w, int h, uint16_t fgColor, const char *txt) {
-  tft.fillRect(x, y, w, h, ILI9341_BLACK);
-  tft.setCursor(x, y);
-  tft.setTextColor(fgColor);
-  tft.setTextSize(2);
-  tft.print(txt);
-}
-
-void updateTftDisplay(uint32_t now) {
-  if (now - lastTftMs < TFT_UPDATE_MS) {
+void logStatus(uint32_t now) {
+  if (now - lastLogMs < LOG_INTERVAL_MS) {
     return;
   }
-  lastTftMs = now;
+  lastLogMs = now;
 
   bool rfConnected = rfOk && ((now - lastRxMs) <= FAILSAFE_TIMEOUT_MS);
-
-  // Trang thai song RF
-  if (!rfOk) {
-    printTextBox(125, 46, 185, 20, ILI9341_RED, "INIT FAIL");
-  } else if (rfConnected) {
-    printTextBox(125, 46, 185, 20, ILI9341_GREEN, "CONNECTED");
-  } else {
-    printTextBox(125, 46, 185, 20, ILI9341_ORANGE, "FAILSAFE");
-  }
-
-  // Trang thai ho tro MPU6050
-  printTextBox(125, 74, 185, 20,
-               mpuAssistEnabled ? ILI9341_GREEN : ILI9341_YELLOW,
-               mpuAssistEnabled ? "ON (PID)" : "OFF");
-
-  // Toc do (%)
-  char buf[32];
-  snprintf(buf, sizeof(buf), "%3u %%", currentSpeedPct);
-  printTextBox(125, 102, 185, 20, ILI9341_WHITE, buf);
-
-  // Goc Yaw va van toc goc Gyro Z
-  printValueBox(125, 140, 185, 20, ILI9341_CYAN, yawDeg, 1);
-  printValueBox(125, 168, 185, 20, ILI9341_MAGENTA, gyroZDpsFilt, 1);
-
-  // Gia tri Joy1 X, Y
-  snprintf(buf, sizeof(buf), "%4u,%4u", rxCmd.joy1_x, rxCmd.joy1_y);
-  printTextBox(125, 196, 185, 20, ILI9341_LIGHTGREY, buf);
-
-  // Dam bao NRF24L01 luon o trang thai san sang nghe sau khi SPI ve TFT
-  if (rfOk) {
-    digitalWrite(TFT_CS_PIN, HIGH);
-    radio.startListening();
-  }
+  Serial.print("RF:");
+  Serial.print(rfConnected ? "OK" : "LOST");
+  Serial.print(" | MPU:");
+  Serial.print(mpuAssistEnabled ? "ON" : "OFF");
+  Serial.print(" | Yaw:");
+  Serial.print(yawDeg, 1);
+  Serial.print(" | Gz:");
+  Serial.print(gyroZDpsFilt, 1);
+  Serial.print(" | Spd:");
+  Serial.print(currentSpeedPct);
+  Serial.print("% | J1:");
+  Serial.print(rxCmd.joy1_x);
+  Serial.print(",");
+  Serial.println(rxCmd.joy1_y);
 }
 
 // ======================== SETUP & LOOP =============================
@@ -426,8 +342,6 @@ void setup() {
   SPI.setMISO(PA6);
   SPI.setSCLK(PA5);
 
-  tftInitUi();
-
   if (radio.begin()) {
     rfOk = true;
     radio.setPALevel(RF24_PA_LOW);
@@ -437,7 +351,7 @@ void setup() {
     radio.openReadingPipe(1, rfAddress);
     radio.startListening();
     updateAckPayload();
-    Serial.println("NRF24L01 RX + MPU6050 + TFT ready");
+    Serial.println("NRF24L01 RX + MPU6050 ready");
   } else {
     rfOk = false;
     Serial.println("NRF24L01 init failed");
@@ -446,7 +360,7 @@ void setup() {
   uint32_t now = millis();
   lastRxMs      = now;
   lastControlMs = now;
-  lastTftMs     = now;
+  lastLogMs     = now;
 }
 
 void loop() {
@@ -478,5 +392,5 @@ void loop() {
     updateDriveControl(rxCmd, dtSec);
   }
 
-  updateTftDisplay(now);
+  logStatus(now);
 }
