@@ -2,6 +2,7 @@
 #include <SPI.h>
 #include <Wire.h>
 #include <RF24.h>
+#include <math.h>
 
 #define NRF_CE_PIN   PA4
 #define NRF_CSN_PIN  PB10
@@ -66,13 +67,14 @@ struct __attribute__((packed)) RxTelemetry_t {
   uint8_t  speed_pct;
   uint16_t uptime_sec;
   uint8_t  status;
+  int16_t  yaw_deg10;
 };
 
 RF24 radio(NRF_CE_PIN, NRF_CSN_PIN);
 const uint8_t rfAddress[6] = "CAR01";
 
 TxCommand_t rxCmd = {ADC_CENTER, ADC_CENTER, ADC_CENTER, ADC_CENTER, 0};
-RxTelemetry_t txTelem = {85, 0, 0, 0};
+RxTelemetry_t txTelem = {85, 0, 0, 0, 0};
 
 uint32_t lastRxMs      = 0;
 uint32_t lastControlMs = 0;
@@ -278,12 +280,18 @@ void updateDriveControl(const TxCommand_t &cmd, float dtSec) {
 
 void updateAckPayload() {
   uint32_t now = millis();
+
+  float yawWrapped = fmodf(yawDeg, 360.0f);
+  if (yawWrapped >= 180.0f) yawWrapped -= 360.0f;
+  if (yawWrapped < -180.0f) yawWrapped += 360.0f;
+
   txTelem.uptime_sec  = (uint16_t)(now / 1000);
   txTelem.speed_pct   = currentSpeedPct;
   txTelem.battery_pct = 85;
   txTelem.status      = (uint8_t)(0x01
                       | ((mpuReady && mpuAssistEnabled) ? 0x02 : 0x00)
                       | ((speedLevelIdx & 0x03) << 2));
+  txTelem.yaw_deg10   = (int16_t)(yawWrapped * 10.0f);
 
   if (rfOk) {
     radio.writeAckPayload(1, &txTelem, sizeof(txTelem));
