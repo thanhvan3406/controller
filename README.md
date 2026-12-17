@@ -1,4 +1,4 @@
-# Hệ thống Điều khiển Từ xa & Giám sát Telemetry Hai chiều cho Mô hình Xe (STM32 + nRF24L01+)
+# Hệ thống Điều khiển Từ xa & Giám sát Telemetry Hai chiều cho Mô hình Xe (STM32 + nRF24L01+PA+LNA)
 
 Đồ án môn học **Hệ thống nhúng và Thiết kế giao tiếp nhúng** — Trường Điện - Điện tử, Đại học Bách khoa Hà Nội.
 
